@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Minimalistisches Chip-/Puls-Symbol für CoreTask -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#00E5A0"
+        android:strokeWidth="4.5"
+        android:strokeLineJoin="round"
+        android:pathData="M34,34 L74,34 L74,74 L34,74 Z" />
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#00E5A0"
+        android:strokeWidth="3.5"
+        android:strokeLineCap="round"
+        android:pathData="M44,24 L44,34 M54,24 L54,34 M64,24 L64,34 M44,74 L44,84 M54,74 L54,84 M64,74 L64,84 M24,44 L34,44 M24,54 L34,54 M24,64 L34,64 M74,44 L84,44 M74,54 L84,54 M74,64 L84,64" />
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#38BDF8"
+        android:strokeWidth="4"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M41,55 L48,55 L52,44 L57,64 L61,53 L67,53" />
+</vector>
