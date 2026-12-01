@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="core_bg">#0A0C10</color>
-    <color name="core_surface">#12161E</color>
-    <color name="core_accent">#00E5A0</color>
+    <color name="core_bg">#202020</color>
+    <color name="core_surface">#191919</color>
+    <color name="core_accent">#4CC2FF</color>
 </resources>

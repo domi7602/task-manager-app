@@ -52,59 +52,64 @@ object AdbWirelessPairing {
         }
 
         val rawSocket = Socket()
-        rawSocket.tcpNoDelay = true
-        rawSocket.connect(InetSocketAddress(host, port), 6000)
+        try {
+            rawSocket.tcpNoDelay = true
+            rawSocket.connect(InetSocketAddress(host, port), 6000)
 
-        val sslCtx = keyManager.createSslContext()
-        val sslSocket = sslCtx.socketFactory.createSocket(rawSocket, host, port, true) as SSLSocket
-        sslSocket.enabledProtocols = arrayOf("TLSv1.3")
-        sslSocket.soTimeout = 10000
+            val sslCtx = keyManager.createSslContext()
+            val sslSocket = sslCtx.socketFactory.createSocket(rawSocket, host, port, true) as SSLSocket
+            sslSocket.enabledProtocols = arrayOf("TLSv1.3")
+            sslSocket.soTimeout = 10000
 
-        sslSocket.use { sock ->
-            sock.startHandshake()
+            return sslSocket.use { sock ->
+                sock.startHandshake()
 
-            val exportedKey = exportTlsKeyingMaterial(sock)
-            val password = codeClean.toByteArray(Charsets.UTF_8) + exportedKey
+                val exportedKey = exportTlsKeyingMaterial(sock)
+                val password = codeClean.toByteArray(Charsets.UTF_8) + exportedKey
 
-            val input = BufferedInputStream(sock.getInputStream())
-            val output = sock.getOutputStream()
+                val input = BufferedInputStream(sock.getInputStream())
+                val output = sock.getOutputStream()
 
-            // 1) SPAKE2 (Alice = Client)
-            val spake = BoringSpake2Alice(CLIENT_NAME, SERVER_NAME)
-            val clientMsg = spake.generateMessage(password)
-            writePairingPacket(output, TYPE_SPAKE2_MSG, clientMsg)
+                // 1) SPAKE2 (Alice = Client)
+                val spake = BoringSpake2Alice(CLIENT_NAME, SERVER_NAME)
+                val clientMsg = spake.generateMessage(password)
+                writePairingPacket(output, TYPE_SPAKE2_MSG, clientMsg)
 
-            val (srvType, srvSpakeMsg) = readPairingPacket(input)
-            if (srvType != TYPE_SPAKE2_MSG) {
-                throw IOException("Unerwarteter Pairing-Pakettyp: $srvType (SPAKE2 erwartet)")
+                val (srvType, srvSpakeMsg) = readPairingPacket(input)
+                if (srvType != TYPE_SPAKE2_MSG) {
+                    throw IOException("Unerwarteter Pairing-Pakettyp: $srvType (SPAKE2 erwartet)")
+                }
+                val sharedKeyMaterial = spake.processPeerMessage(srvSpakeMsg)
+
+                // 2) HKDF-SHA256 -> 16-Byte AES-128-GCM-Schlüssel
+                val aesKey = hkdfSha256(sharedKeyMaterial, ByteArray(0), HKDF_INFO, 16)
+
+                // 3) PeerInfo verschlüsselt austauschen (8192 Bytes)
+                val peerInfoPlain = ByteArray(PEER_INFO_SIZE)
+                peerInfoPlain[0] = PEER_TYPE_RSA_PUB_KEY
+                val pubKeyBytes = keyManager.getAdbPublicKeyPayload()
+                System.arraycopy(pubKeyBytes, 0, peerInfoPlain, 1, minOf(pubKeyBytes.size, PEER_INFO_SIZE - 1))
+
+                val encryptedPeerInfo = aesGcmEncrypt(aesKey, seq = 0L, plain = peerInfoPlain)
+                writePairingPacket(output, TYPE_PEER_INFO, encryptedPeerInfo)
+
+                val (respType, respCipher) = readPairingPacket(input)
+                if (respType != TYPE_PEER_INFO) {
+                    throw IOException("Kopplung abgelehnt (Typ $respType) — falscher Code?")
+                }
+                val serverPeerInfo = try {
+                    aesGcmDecrypt(aesKey, seq = 0L, cipherText = respCipher)
+                } catch (e: Exception) {
+                    throw IOException("Entschlüsselung fehlgeschlagen — Kopplungscode prüfen!", e)
+                }
+
+                // Server sendet Typ 1 (ADB_DEVICE_GUID) + nullterminierten String
+                val guidEnd = serverPeerInfo.indexOf(0.toByte(), startIndex = 1).let { if (it < 0) 64 else it }
+                String(serverPeerInfo, 1, (guidEnd - 1).coerceAtLeast(0), Charsets.UTF_8)
             }
-            val sharedKeyMaterial = spake.processPeerMessage(srvSpakeMsg)
-
-            // 2) HKDF-SHA256 -> 16-Byte AES-128-GCM-Schlüssel
-            val aesKey = hkdfSha256(sharedKeyMaterial, ByteArray(0), HKDF_INFO, 16)
-
-            // 3) PeerInfo verschlüsselt austauschen (8192 Bytes)
-            val peerInfoPlain = ByteArray(PEER_INFO_SIZE)
-            peerInfoPlain[0] = PEER_TYPE_RSA_PUB_KEY
-            val pubKeyBytes = keyManager.getAdbPublicKeyPayload()
-            System.arraycopy(pubKeyBytes, 0, peerInfoPlain, 1, minOf(pubKeyBytes.size, PEER_INFO_SIZE - 1))
-
-            val encryptedPeerInfo = aesGcmEncrypt(aesKey, seq = 0L, plain = peerInfoPlain)
-            writePairingPacket(output, TYPE_PEER_INFO, encryptedPeerInfo)
-
-            val (respType, respCipher) = readPairingPacket(input)
-            if (respType != TYPE_PEER_INFO) {
-                throw IOException("Kopplung abgelehnt (Typ $respType) — falscher Code?")
-            }
-            val serverPeerInfo = try {
-                aesGcmDecrypt(aesKey, seq = 0L, cipherText = respCipher)
-            } catch (e: Exception) {
-                throw IOException("Entschlüsselung fehlgeschlagen — Kopplungscode prüfen!", e)
-            }
-
-            // Server sendet Typ 1 (ADB_DEVICE_GUID) + nullterminierten String
-            val guidEnd = serverPeerInfo.indexOf(0.toByte(), startIndex = 1).let { if (it < 0) 64 else it }
-            return String(serverPeerInfo, 1, (guidEnd - 1).coerceAtLeast(0), Charsets.UTF_8)
+        } catch (t: Throwable) {
+            runCatching { rawSocket.close() }
+            throw t
         }
     }
 

@@ -1,284 +1,603 @@
 package com.coretask.monitor
 
-import android.app.Activity
-import android.graphics.Color
-import android.graphics.Typeface
+import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
-import android.util.TypedValue
-import android.view.Gravity
-import android.view.View
-import android.view.ViewGroup
-import android.widget.FrameLayout
-import android.widget.LinearLayout
-import android.widget.TextView
-import androidx.core.view.ViewCompat
-import androidx.core.view.WindowCompat
-import androidx.core.view.WindowInsetsCompat
-import com.coretask.monitor.adb.AdbManager
-import com.coretask.monitor.data.LocalTelemetry
-import com.coretask.monitor.data.ShellTelemetry
-import com.coretask.monitor.ui.ConnectionTab
-import com.coretask.monitor.ui.CoreTheme
-import com.coretask.monitor.ui.DashboardTab
-import com.coretask.monitor.ui.ProcessesTab
-import com.coretask.monitor.ui.ServicesTab
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.collectLatest
-import kotlinx.coroutines.isActive
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
+import android.provider.Settings
+import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.viewModels
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ShowChart
+import androidx.compose.material.icons.rounded.Apps
+import androidx.compose.material.icons.rounded.Clear
+import androidx.compose.material.icons.rounded.Menu
+import androidx.compose.material.icons.rounded.MonitorHeart
+import androidx.compose.material.icons.rounded.RocketLaunch
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.SettingsApplications
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Snackbar
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.coretask.monitor.adb.AdbState
+import com.coretask.monitor.ui.components.RunNewTaskDialog
+import com.coretask.monitor.ui.components.StatusPill
+import com.coretask.monitor.ui.screens.ConnectionScreen
+import com.coretask.monitor.ui.screens.DashboardScreen
+import com.coretask.monitor.ui.screens.ProcessesScreen
+import com.coretask.monitor.ui.screens.ServicesScreen
+import com.coretask.monitor.ui.screens.StartupAppsScreen
+import com.coretask.monitor.ui.theme.AppThemeMode
+import com.coretask.monitor.ui.theme.CoreColors
+import com.coretask.monitor.ui.theme.CoreTaskTheme
 
 /**
- * CoreTask — eigenständiger Android-Task-Manager von 0 gebaut (ohne Root, ohne Shizuku, ohne UI-Frameworks).
+ * CoreTask — Android Task-Manager im authentischen Windows-11-Fluent-Design (Mica Dark)
+ * mit eigenem eingebautem ADB-Client (ohne Root, ohne Shizuku).
  */
-class MainActivity : Activity() {
+class MainActivity : ComponentActivity() {
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val vm: CoreTaskViewModel by viewModels()
 
-    private lateinit var adbManager: AdbManager
-    private lateinit var localTelemetry: LocalTelemetry
-    private lateinit var shellTelemetry: ShellTelemetry
-
-    private lateinit var dashboardTab: DashboardTab
-    private lateinit var processesTab: ProcessesTab
-    private lateinit var servicesTab: ServicesTab
-    private lateinit var connectionTab: ConnectionTab
-
-    private lateinit var tabContainer: FrameLayout
-    private val navItems = mutableListOf<TextView>()
-    private var currentTab = 0
-    private var pollingJob: Job? = null
+    private val notifPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            vm.startNotificationPairing()
+            openDeveloperOptions()
+        } else {
+            vm.postMessage("Ohne Benachrichtigungs-Berechtigung bitte manuelles Pairing unten nutzen.")
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        // Edge-to-Edge mit dunklen Systemleisten-Icons (helle Symbole auf AMOLED-Schwarz)
-        WindowCompat.setDecorFitsSystemWindows(window, false)
-        WindowCompat.getInsetsController(window, window.decorView).apply {
-            isAppearanceLightStatusBars = false
-            isAppearanceLightNavigationBars = false
-        }
-
-        adbManager = AdbManager(applicationContext)
-        localTelemetry = LocalTelemetry(applicationContext)
-        shellTelemetry = ShellTelemetry(adbManager, localTelemetry)
-
-        buildLayout()
-        observeAdbState()
-        selectTab(0)
-
-        // Beim Start automatisch versuchen, lokalen ADB-Port zu verbinden
-        scope.launch {
-            adbManager.startMdns()
-            adbManager.tryAutoConnect()
-            refreshCurrentTabOnce()
-        }
-    }
-
-    private fun buildLayout() {
-        val root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setBackgroundColor(CoreTheme.BG)
-        }
-
-        // Top-Inset-Spacer für Statusleiste / Notch
-        val topSpacer = View(this).apply {
-            setBackgroundColor(CoreTheme.BG)
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0)
-        }
-        root.addView(topSpacer)
-
-        tabContainer = FrameLayout(this).apply {
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
-        }
-
-        dashboardTab = DashboardTab(this) { selectTab(3) }
-        processesTab = ProcessesTab(
-            ctx = this,
-            scope = scope,
-            local = localTelemetry,
-            isAdbConnected = { adbManager.isConnected },
-            onRefreshRequest = { scope.launch { refreshProcesses() } },
-            onInspectDetail = { pid, name -> shellTelemetry.readProcessDetail(pid, name) },
-            onForceStop = { pkg -> shellTelemetry.forceStop(pkg) },
-            onRestrictBg = { pkg, restrict -> shellTelemetry.restrictBackground(pkg, restrict) },
-            onSetDisabled = { pkg, disable -> shellTelemetry.setDisabled(pkg, disable) }
-        )
-        servicesTab = ServicesTab(this) {
-            scope.launch { refreshServices() }
-        }
-        connectionTab = ConnectionTab(
-            ctx = this,
-            scope = scope,
-            adb = adbManager,
-            onRunShell = { cmd -> shellTelemetry.runCustomShell(cmd) },
-            onConnected = {
-                scope.launch {
-                    refreshCurrentTabOnce()
-                    selectTab(0)
-                }
-            }
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
         )
 
-        tabContainer.addView(dashboardTab.rootView)
-        tabContainer.addView(processesTab.rootView)
-        tabContainer.addView(servicesTab.rootView)
-        tabContainer.addView(connectionTab.rootView)
-        root.addView(tabContainer)
-
-        // Untere Navigationsleiste (4 Tabs)
-        val divider = View(this).apply {
-            setBackgroundColor(CoreTheme.BORDER)
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, CoreTheme.dp(this@MainActivity, 1))
-        }
-        root.addView(divider)
-
-        val bottomBar = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            setBackgroundColor(CoreTheme.SURFACE)
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-        }
-        listOf("Dashboard", "Prozesse", "Dienste", "ADB").forEachIndexed { idx, label ->
-            val tv = TextView(this).apply {
-                text = label
-                gravity = Gravity.CENTER
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
-                typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-                val padV = CoreTheme.dp(this@MainActivity, 14)
-                setPadding(0, padV, 0, padV)
-                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-                setOnClickListener { selectTab(idx) }
+        setContent {
+            val state by vm.uiState.collectAsStateWithLifecycle()
+            val systemDark = isSystemInDarkTheme()
+            val isDark = when (state.themeMode) {
+                AppThemeMode.DARK -> true
+                AppThemeMode.LIGHT -> false
+                AppThemeMode.SYSTEM -> systemDark
             }
-            navItems.add(tv)
-            bottomBar.addView(tv)
-        }
-        root.addView(bottomBar)
 
-        // System-Bar-Insets sauber anwenden (Statusbar oben, Navigationsleiste unten)
-        ViewCompat.setOnApplyWindowInsetsListener(root) { _, insets ->
-            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
-            topSpacer.layoutParams = (topSpacer.layoutParams as LinearLayout.LayoutParams).apply {
-                height = bars.top
-            }
-            bottomBar.setPadding(0, 0, 0, bars.bottom)
-            insets
-        }
-
-        setContentView(root)
-    }
-
-    private fun observeAdbState() {
-        scope.launch {
-            adbManager.state.collectLatest { state ->
-                connectionTab.updateState(state)
-            }
-        }
-        scope.launch {
-            adbManager.discoveredConnectPort.collectLatest { port ->
-                connectionTab.updateMdns(port, adbManager.discoveredPairingPort.value)
-            }
-        }
-        scope.launch {
-            adbManager.discoveredPairingPort.collectLatest { port ->
-                connectionTab.updateMdns(adbManager.discoveredConnectPort.value, port)
-            }
-        }
-    }
-
-    private fun selectTab(index: Int) {
-        currentTab = index
-        val views = listOf(dashboardTab.rootView, processesTab.rootView, servicesTab.rootView, connectionTab.rootView)
-        views.forEachIndexed { i, v -> v.visibility = if (i == index) View.VISIBLE else View.GONE }
-        navItems.forEachIndexed { i, tv ->
-            val active = i == index
-            tv.setTextColor(if (active) CoreTheme.ACCENT else CoreTheme.TEXT_MUTED)
-            tv.setBackgroundColor(if (active) Color.argb(26, 0, 229, 160) else Color.TRANSPARENT)
-        }
-        scope.launch { refreshCurrentTabOnce() }
-    }
-
-    override fun onResume() {
-        super.onResume()
-        adbManager.startMdns()
-        startLivePolling()
-    }
-
-    override fun onPause() {
-        super.onPause()
-        pollingJob?.cancel()
-        pollingJob = null
-        adbManager.stopMdns()
-    }
-
-    override fun onDestroy() {
-        super.onDestroy()
-        adbManager.stopMdns()
-        adbManager.disconnect()
-        scope.cancel()
-    }
-
-    private fun startLivePolling() {
-        pollingJob?.cancel()
-        pollingJob = scope.launch {
-            while (isActive) {
-                when (currentTab) {
-                    0 -> {
-                        refreshDashboard()
-                        delay(1500)
+            LaunchedEffect(isDark) {
+                enableEdgeToEdge(
+                    statusBarStyle = if (isDark) {
+                        SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+                    } else {
+                        SystemBarStyle.light(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT)
+                    },
+                    navigationBarStyle = if (isDark) {
+                        SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+                    } else {
+                        SystemBarStyle.light(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT)
                     }
-                    1 -> {
-                        refreshProcesses()
-                        delay(4500)
+                )
+            }
+
+            CoreTaskTheme(darkTheme = isDark) {
+                val snackbarHostState = remember { SnackbarHostState() }
+                val config = LocalConfiguration.current
+                val isWideScreen = config.screenWidthDp >= 680
+                var drawerOpen by remember { mutableStateOf(false) }
+                var showRunNewTask by remember { mutableStateOf(false) }
+
+                LaunchedEffect(state.snackbarMessage) {
+                    val msg = state.snackbarMessage
+                    if (msg != null) {
+                        snackbarHostState.showSnackbar(msg)
+                        vm.consumeSnackbar()
                     }
-                    2 -> {
-                        refreshServices()
-                        delay(6000)
+                }
+
+                val adbConnected = state.adbState is AdbState.Connected
+
+                Scaffold(
+                    containerColor = CoreColors.MicaBg,
+                    contentWindowInsets = WindowInsets(0, 0, 0, 0),
+                    snackbarHost = {
+                        SnackbarHost(
+                            hostState = snackbarHostState,
+                            modifier = Modifier.windowInsetsPadding(WindowInsets.navigationBars)
+                        ) { data ->
+                            Snackbar(
+                                snackbarData = data,
+                                containerColor = CoreColors.SurfaceElevated,
+                                contentColor = CoreColors.TextPrimary
+                            )
+                        }
                     }
-                    else -> {
-                        delay(2500)
+                ) { innerPadding ->
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(CoreColors.MicaBg)
+                            .padding(innerPadding)
+                            .windowInsetsPadding(WindowInsets.statusBars)
+                            .windowInsetsPadding(WindowInsets.navigationBars)
+                    ) {
+                        // Windows-11-Titelleiste (Icon + Titel + Globale Suchleiste + ADB-Status)
+                        Win11TitleBar(
+                            search = state.globalSearch,
+                            onSearchChange = vm::setGlobalSearch,
+                            adbLive = adbConnected,
+                            onClickAdbBadge = { vm.selectTab(Win11Tab.ADB_SETTINGS) }
+                        )
+
+                        // Hauptbereich: Linke Win11-Rail + Abgerundetes Content-Panel (#191919)
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .weight(1f)
+                        ) {
+                            Row(modifier = Modifier.fillMaxSize()) {
+                                // Permanente Win11-Navigation-Rail (52dp im Portrait, 200dp im Landscape)
+                                Win11NavigationRail(
+                                    selectedTab = state.selectedTab,
+                                    expanded = isWideScreen,
+                                    onToggleDrawer = {
+                                        if (!isWideScreen) drawerOpen = !drawerOpen
+                                    },
+                                    onSelectTab = { tab ->
+                                        vm.selectTab(tab)
+                                        drawerOpen = false
+                                    }
+                                )
+
+                                // Abgerundetes Win11-Content-Panel (#191919 mit 1dp Hairline)
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .fillMaxHeight()
+                                        .clip(RoundedCornerShape(topStart = 10.dp))
+                                        .background(CoreColors.Bg)
+                                        .border(
+                                            width = 1.dp,
+                                            color = CoreColors.Border,
+                                            shape = RoundedCornerShape(topStart = 10.dp)
+                                        )
+                                ) {
+                                    when (state.selectedTab) {
+                                        Win11Tab.PROCESSES -> ProcessesScreen(
+                                            state = state,
+                                            onSortChange = vm::setProcessSort,
+                                            onRefresh = vm::manualRefreshProcesses,
+                                            onOpenRunNewTask = { showRunNewTask = true },
+                                            loadIcon = vm::loadAppIcon,
+                                            onInspectDetail = vm::inspectProcessDetail,
+                                            onForceStop = vm::forceStopApp,
+                                            onRestrictBg = vm::setAppBackgroundRestricted,
+                                            onSetDisabled = vm::setAppDisabled
+                                        )
+                                        Win11Tab.PERFORMANCE -> DashboardScreen(
+                                            state = state,
+                                            isWide = isWideScreen,
+                                            onRefresh = vm::manualRefreshDashboard,
+                                            onOpenRunNewTask = { showRunNewTask = true },
+                                            onOpenConnectionTab = { vm.selectTab(Win11Tab.ADB_SETTINGS) }
+                                        )
+                                        Win11Tab.STARTUP_APPS -> StartupAppsScreen(
+                                            state = state,
+                                            onRefresh = vm::manualRefreshStartupApps,
+                                            onToggleSystem = vm::toggleSystemInStartup,
+                                            onToggleOnlyDisabled = vm::toggleOnlyDisabledInStartup,
+                                            onOpenRunNewTask = { showRunNewTask = true },
+                                            loadIcon = vm::loadAppIcon,
+                                            onSetDisabled = vm::setAppDisabled,
+                                            onRestrictBg = vm::setAppBackgroundRestricted
+                                        )
+                                        Win11Tab.SERVICES -> ServicesScreen(
+                                            state = state,
+                                            onSubTabChange = vm::setServicesSubTab,
+                                            onRefresh = vm::manualRefreshServices,
+                                            onOpenRunNewTask = { showRunNewTask = true },
+                                            loadIcon = vm::loadAppIcon,
+                                            onStopService = vm::stopServiceComponent,
+                                            onSetComponentDisabled = vm::setServiceComponentDisabled,
+                                            onForceStopApp = vm::forceStopApp,
+                                            onRestrictBg = vm::setAppBackgroundRestricted,
+                                            onSetAppDisabled = vm::setAppDisabled
+                                        )
+                                        Win11Tab.ADB_SETTINGS -> ConnectionScreen(
+                                            state = state,
+                                            onSelectThemeMode = vm::setThemeMode,
+                                            onAutoConnect = vm::autoConnect,
+                                            onDisconnect = vm::disconnectAdb,
+                                            onStartNotificationPairing = ::requestNotificationPairing,
+                                            onManualPair = vm::pairWirelessManual,
+                                            onConnectTls = vm::connectTls,
+                                            onConnectTcp = vm::connectTcp,
+                                            onRunShell = { vm.runShellCommand(it) },
+                                            onClearShell = vm::clearShellOutput,
+                                            onPostMessage = vm::postMessage
+                                        )
+                                    }
+                                }
+                            }
+
+                            // Ausklappbare Win11-Sidebar als Overlay im Hochformat (wie Win11 ≡)
+                            if (!isWideScreen) {
+                                androidx.compose.animation.AnimatedVisibility(
+                                    visible = drawerOpen,
+                                    enter = fadeIn(),
+                                    exit = fadeOut()
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .background(Color.Black.copy(alpha = 0.45f))
+                                            .clickable(
+                                                interactionSource = remember { MutableInteractionSource() },
+                                                indication = null
+                                            ) { drawerOpen = false }
+                                    )
+                                }
+                                androidx.compose.animation.AnimatedVisibility(
+                                    visible = drawerOpen,
+                                    enter = slideInHorizontally(initialOffsetX = { -it }),
+                                    exit = slideOutHorizontally(targetOffsetX = { -it })
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxHeight()
+                                            .width(228.dp)
+                                            .background(CoreColors.MicaBg)
+                                            .border(1.dp, CoreColors.Border)
+                                    ) {
+                                        Win11NavigationRail(
+                                            selectedTab = state.selectedTab,
+                                            expanded = true,
+                                            onToggleDrawer = { drawerOpen = false },
+                                            onSelectTab = { tab ->
+                                                vm.selectTab(tab)
+                                                drawerOpen = false
+                                            }
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if (showRunNewTask) {
+                        RunNewTaskDialog(
+                            adbConnected = adbConnected,
+                            onRunShell = { cmd -> vm.runShellCommand(cmd, switchToAdbTab = true) },
+                            onLaunchPackage = vm::launchPackageOrShell,
+                            onDismiss = { showRunNewTask = false }
+                        )
                     }
                 }
             }
         }
     }
 
-    private suspend fun refreshCurrentTabOnce() {
-        when (currentTab) {
-            0 -> refreshDashboard()
-            1 -> refreshProcesses()
-            2 -> refreshServices()
-        }
+    override fun onStart() {
+        super.onStart()
+        vm.onForegroundStart()
     }
 
-    private suspend fun refreshDashboard() {
-        val snap = withContext(Dispatchers.IO) {
-            shellTelemetry.readDashboardSnapshot() ?: localTelemetry.readDashboardSnapshot()
-        }
-        dashboardTab.update(snap)
+    override fun onStop() {
+        super.onStop()
+        vm.onForegroundStop()
     }
 
-    private suspend fun refreshProcesses() {
-        val (list, adbOk) = withContext(Dispatchers.IO) {
-            val fromAdb = shellTelemetry.readProcesses()
-            if (fromAdb != null) fromAdb to true
-            else localTelemetry.readInstalledAppsFallback() to false
+    private fun requestNotificationPairing() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val granted = ContextCompat.checkSelfPermission(
+                this,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!granted) {
+                notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                return
+            }
         }
-        processesTab.update(list, adbOk)
+        vm.startNotificationPairing()
+        openDeveloperOptions()
     }
 
-    private suspend fun refreshServices() {
-        val pair = withContext(Dispatchers.IO) {
-            shellTelemetry.readServicesAndWakeLocks()
+    private fun openDeveloperOptions() {
+        runCatching { startActivity(Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)) }
+            .onFailure { runCatching { startActivity(Intent(Settings.ACTION_SETTINGS)) } }
+    }
+}
+
+@Composable
+private fun Win11TitleBar(
+    search: String,
+    onSearchChange: (String) -> Unit,
+    adbLive: Boolean,
+    onClickAdbBadge: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(48.dp)
+            .background(CoreColors.MicaBg)
+            .padding(horizontal = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        // Kleines blaues Win11-Task-Manager-Icon
+        Box(
+            modifier = Modifier
+                .size(26.dp)
+                .clip(RoundedCornerShape(5.dp))
+                .background(CoreColors.Accent.copy(alpha = 0.18f))
+                .border(1.dp, CoreColors.Accent.copy(alpha = 0.7f), RoundedCornerShape(5.dp)),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = Icons.AutoMirrored.Rounded.ShowChart,
+                contentDescription = "Task-Manager",
+                tint = CoreColors.Accent,
+                modifier = Modifier.size(16.dp)
+            )
         }
-        if (pair != null) {
-            servicesTab.update(pair.first, pair.second, adbConnected = true)
-        } else {
-            servicesTab.update(emptyList(), emptyList(), adbConnected = false)
+
+        // Win11-Suchleiste mittig
+        Row(
+            modifier = Modifier
+                .weight(1f)
+                .height(34.dp)
+                .clip(RoundedCornerShape(6.dp))
+                .background(CoreColors.SearchBg)
+                .border(1.dp, CoreColors.SearchBorder, RoundedCornerShape(6.dp))
+                .padding(horizontal = 9.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Search,
+                contentDescription = null,
+                tint = CoreColors.TextMuted,
+                modifier = Modifier.size(15.dp)
+            )
+            Spacer(Modifier.width(7.dp))
+            Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                if (search.isEmpty()) {
+                    Text(
+                        text = "Name, Paket oder PID suchen",
+                        color = CoreColors.TextMuted,
+                        fontSize = 12.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                BasicTextField(
+                    value = search,
+                    onValueChange = onSearchChange,
+                    singleLine = true,
+                    textStyle = TextStyle(
+                        color = CoreColors.TextPrimary,
+                        fontSize = 12.5.sp
+                    ),
+                    cursorBrush = SolidColor(CoreColors.Accent),
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+            if (search.isNotEmpty()) {
+                IconButton(
+                    onClick = { onSearchChange("") },
+                    modifier = Modifier.size(22.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Clear,
+                        contentDescription = "Suche leeren",
+                        tint = CoreColors.TextMuted,
+                        modifier = Modifier.size(14.dp)
+                    )
+                }
+            }
+        }
+
+        StatusPill(
+            text = if (adbLive) "ADB LIVE" else "Basis",
+            accentColor = if (adbLive) CoreColors.Accent else CoreColors.Warn,
+            onClick = onClickAdbBadge
+        )
+    }
+}
+
+@Composable
+private fun Win11NavigationRail(
+    selectedTab: Win11Tab,
+    expanded: Boolean,
+    onToggleDrawer: () -> Unit,
+    onSelectTab: (Win11Tab) -> Unit
+) {
+    val railWidth = if (expanded) 216.dp else 52.dp
+    val mainItems = remember {
+        listOf(
+            Win11Tab.PROCESSES to Icons.Rounded.Apps,
+            Win11Tab.PERFORMANCE to Icons.Rounded.MonitorHeart,
+            Win11Tab.STARTUP_APPS to Icons.Rounded.RocketLaunch,
+            Win11Tab.SERVICES to Icons.Rounded.SettingsApplications
+        )
+    }
+
+    Column(
+        modifier = Modifier
+            .width(railWidth)
+            .fillMaxHeight()
+            .background(CoreColors.MicaBg)
+            .padding(vertical = 6.dp, horizontal = 4.dp),
+        horizontalAlignment = if (expanded) Alignment.Start else Alignment.CenterHorizontally
+    ) {
+        // Hamburger-Button ≡ oben links wie im echten Windows 11 Task Manager
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(40.dp)
+                .clip(RoundedCornerShape(6.dp))
+                .clickable(onClick = onToggleDrawer)
+                .padding(horizontal = 10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Menu,
+                contentDescription = "Menü",
+                tint = CoreColors.TextSecondary,
+                modifier = Modifier.size(20.dp)
+            )
+            if (expanded) {
+                Spacer(Modifier.width(12.dp))
+                Text(
+                    text = "Task-Manager",
+                    color = CoreColors.TextPrimary,
+                    fontSize = 13.5.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+        }
+
+        Spacer(Modifier.height(6.dp))
+
+        mainItems.forEach { (tab, icon) ->
+            Win11RailItem(
+                label = tab.label,
+                icon = icon,
+                selected = selectedTab == tab,
+                expanded = expanded,
+                onClick = { onSelectTab(tab) }
+            )
+            Spacer(Modifier.height(3.dp))
+        }
+
+        Spacer(Modifier.weight(1f))
+
+        // Unten fest verankert wie „Settings“ in Windows 11
+        Win11RailItem(
+            label = Win11Tab.ADB_SETTINGS.label,
+            icon = Icons.Rounded.Settings,
+            selected = selectedTab == Win11Tab.ADB_SETTINGS,
+            expanded = expanded,
+            onClick = { onSelectTab(Win11Tab.ADB_SETTINGS) }
+        )
+    }
+}
+
+@Composable
+private fun Win11RailItem(
+    label: String,
+    icon: ImageVector,
+    selected: Boolean,
+    expanded: Boolean,
+    onClick: () -> Unit
+) {
+    val bg = if (selected) CoreColors.SurfaceElevated else Color.Transparent
+    val iconTint = if (selected) CoreColors.Accent else CoreColors.TextSecondary
+    val textTint = if (selected) CoreColors.TextPrimary else CoreColors.TextSecondary
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(42.dp)
+            .clip(RoundedCornerShape(6.dp))
+            .background(bg)
+            .clickable(onClick = onClick)
+    ) {
+        // Ikonischer vertikaler leuchtend blauer Win11-Aktiv-Strich links!
+        if (selected) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.CenterStart)
+                    .padding(start = 1.dp)
+                    .width(3.dp)
+                    .height(18.dp)
+                    .clip(RoundedCornerShape(2.dp))
+                    .background(CoreColors.Accent)
+            )
+        }
+        Row(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = if (expanded) 12.dp else 0.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = if (expanded) Arrangement.Start else Arrangement.Center
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = label,
+                tint = iconTint,
+                modifier = Modifier.size(19.dp)
+            )
+            if (expanded) {
+                Spacer(Modifier.width(12.dp))
+                Text(
+                    text = label,
+                    color = textTint,
+                    fontSize = 13.sp,
+                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
         }
     }
 }

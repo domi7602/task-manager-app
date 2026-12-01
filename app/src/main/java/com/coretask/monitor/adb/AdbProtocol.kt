@@ -144,67 +144,70 @@ class AdbConnection(
             onWaitingAuth: (() -> Unit)?
         ): AdbConnection {
             var activeSocket: Socket = plainSocket
-            activeSocket.soTimeout = 12000
-            var input = BufferedInputStream(activeSocket.getInputStream())
-            var output = activeSocket.getOutputStream()
+            try {
+                activeSocket.soTimeout = 12000
+                var input = BufferedInputStream(activeSocket.getInputStream())
+                var output = activeSocket.getOutputStream()
 
-            val connectPayload = "host::features=shell_v2,cmd,stat_v2\u0000".toByteArray(Charsets.UTF_8)
-            writePacket(output, CMD_CNXN, ADB_VERSION, ADB_MAXDATA, connectPayload)
+                val connectPayload = "host::features=shell_v2,cmd,stat_v2\u0000".toByteArray(Charsets.UTF_8)
+                writePacket(output, CMD_CNXN, ADB_VERSION, ADB_MAXDATA, connectPayload)
 
-            var sentSignature = false
-            var sentPubKey = false
+                var sentSignature = false
+                var sentPubKey = false
 
-            while (true) {
-                val pkt = readPacket(input)
-                when (pkt.command) {
-                    CMD_STLS -> {
-                        // ADB-over-TLS-Upgrade: STLS bestätigen und Socket in TLSv1.3 einwickeln
-                        writePacket(output, CMD_STLS, 0x01000000, 0, ByteArray(0))
-                        val sslCtx = keyManager.createSslContext()
-                        val sslSock = sslCtx.socketFactory.createSocket(
-                            activeSocket,
-                            activeSocket.inetAddress.hostAddress,
-                            activeSocket.port,
-                            true
-                        ) as SSLSocket
-                        sslSock.enabledProtocols = arrayOf("TLSv1.3")
-                        sslSock.soTimeout = 10000
-                        sslSock.startHandshake()
-                        activeSocket = sslSock
-                        input = BufferedInputStream(activeSocket.getInputStream())
-                        output = activeSocket.getOutputStream()
-                        // Nach dem TLS-Handshake schickt adbd direkt CNXN
-                    }
-                    CMD_AUTH -> {
-                        if (pkt.arg0 == AUTH_TOKEN) {
-                            if (!sentSignature) {
-                                sentSignature = true
-                                val sig = keyManager.signToken(pkt.payload)
-                                writePacket(output, CMD_AUTH, AUTH_SIGNATURE, 0, sig)
-                            } else if (!sentPubKey) {
-                                sentPubKey = true
-                                onWaitingAuth?.invoke()
-                                // Längerer Timeout, damit der Nutzer den Android-Dialog antippen kann
-                                activeSocket.soTimeout = 45000
-                                val pubPayload = keyManager.getAdbPublicKeyPayload()
-                                writePacket(output, CMD_AUTH, AUTH_RSAPUBLICKEY, 0, pubPayload)
-                            } else {
-                                activeSocket.close()
-                                throw IOException("ADB-Authentifizierung vom Gerät abgelehnt")
+                while (true) {
+                    val pkt = readPacket(input)
+                    when (pkt.command) {
+                        CMD_STLS -> {
+                            // ADB-over-TLS-Upgrade: STLS bestätigen und Socket in TLSv1.3 einwickeln
+                            writePacket(output, CMD_STLS, 0x01000000, 0, ByteArray(0))
+                            val sslCtx = keyManager.createSslContext()
+                            val sslSock = sslCtx.socketFactory.createSocket(
+                                activeSocket,
+                                activeSocket.inetAddress.hostAddress,
+                                activeSocket.port,
+                                true
+                            ) as SSLSocket
+                            sslSock.enabledProtocols = arrayOf("TLSv1.3")
+                            sslSock.soTimeout = 10000
+                            sslSock.startHandshake()
+                            activeSocket = sslSock
+                            input = BufferedInputStream(activeSocket.getInputStream())
+                            output = activeSocket.getOutputStream()
+                            // Nach dem TLS-Handshake schickt adbd direkt CNXN
+                        }
+                        CMD_AUTH -> {
+                            if (pkt.arg0 == AUTH_TOKEN) {
+                                if (!sentSignature) {
+                                    sentSignature = true
+                                    val sig = keyManager.signToken(pkt.payload)
+                                    writePacket(output, CMD_AUTH, AUTH_SIGNATURE, 0, sig)
+                                } else if (!sentPubKey) {
+                                    sentPubKey = true
+                                    onWaitingAuth?.invoke()
+                                    // Längerer Timeout, damit der Nutzer den Android-Dialog antippen kann
+                                    activeSocket.soTimeout = 45000
+                                    val pubPayload = keyManager.getAdbPublicKeyPayload()
+                                    writePacket(output, CMD_AUTH, AUTH_RSAPUBLICKEY, 0, pubPayload)
+                                } else {
+                                    throw IOException("ADB-Authentifizierung vom Gerät abgelehnt")
+                                }
+                            }
+                        }
+                        CMD_CNXN -> {
+                            val banner = String(pkt.payload, Charsets.UTF_8).trimEnd('\u0000')
+                            return AdbConnection(activeSocket, keyManager, banner)
+                        }
+                        else -> {
+                            if (useTlsUpgrade) {
+                                throw IOException("Unerwartetes ADB-Handshake-Paket: 0x${pkt.command.toString(16)}")
                             }
                         }
                     }
-                    CMD_CNXN -> {
-                        val banner = String(pkt.payload, Charsets.UTF_8).trimEnd('\u0000')
-                        return AdbConnection(activeSocket, keyManager, banner)
-                    }
-                    else -> {
-                        if (useTlsUpgrade) {
-                            activeSocket.close()
-                            throw IOException("Unerwartetes ADB-Handshake-Paket: 0x${pkt.command.toString(16)}")
-                        }
-                    }
                 }
+            } catch (t: Throwable) {
+                runCatching { activeSocket.close() }
+                throw t
             }
         }
 

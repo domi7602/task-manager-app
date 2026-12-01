@@ -40,27 +40,53 @@ class AdbKeyManager(context: Context) {
     private val pubFile = File(context.filesDir, "adbkey.pub.der")
     private val certFile = File(context.filesDir, "adbkey.cert.der")
 
-    val keyPair: KeyPair
-    val certificate: X509Certificate
+    private val initLock = Any()
+    @Volatile
+    private var _keyPair: KeyPair? = null
+    @Volatile
+    private var _certificate: X509Certificate? = null
 
-    init {
-        if (privFile.exists() && pubFile.exists() && certFile.exists()) {
-            val kf = KeyFactory.getInstance("RSA")
-            val priv = kf.generatePrivate(PKCS8EncodedKeySpec(privFile.readBytes()))
-            val pub = kf.generatePublic(X509EncodedKeySpec(pubFile.readBytes()))
-            keyPair = KeyPair(pub, priv)
-            val cf = CertificateFactory.getInstance("X.509")
-            certificate = cf.generateCertificate(ByteArrayInputStream(certFile.readBytes())) as X509Certificate
-        } else {
-            val gen = KeyPairGenerator.getInstance("RSA")
-            gen.initialize(2048, SecureRandom())
-            keyPair = gen.generateKeyPair()
-            val certDer = buildSelfSignedX509Der(keyPair)
-            val cf = CertificateFactory.getInstance("X.509")
-            certificate = cf.generateCertificate(ByteArrayInputStream(certDer)) as X509Certificate
-            privFile.writeBytes(keyPair.private.encoded)
-            pubFile.writeBytes(keyPair.public.encoded)
-            certFile.writeBytes(certDer)
+    val keyPair: KeyPair
+        get() {
+            ensureInitialized()
+            return _keyPair!!
+        }
+
+    val certificate: X509Certificate
+        get() {
+            ensureInitialized()
+            return _certificate!!
+        }
+
+    /**
+     * Lädt oder generiert das RSA-2048-Schlüsselpaar & X.509-Zertifikat thread-safe.
+     * Sollte auf Dispatchers.IO / Default aufgerufen werden, um den Main-Thread beim Erststart nicht zu blockieren.
+     */
+    fun ensureInitialized() {
+        if (_keyPair != null && _certificate != null) return
+        synchronized(initLock) {
+            if (_keyPair != null && _certificate != null) return
+            if (privFile.exists() && pubFile.exists() && certFile.exists()) {
+                val kf = KeyFactory.getInstance("RSA")
+                val priv = kf.generatePrivate(PKCS8EncodedKeySpec(privFile.readBytes()))
+                val pub = kf.generatePublic(X509EncodedKeySpec(pubFile.readBytes()))
+                val cf = CertificateFactory.getInstance("X.509")
+                val cert = cf.generateCertificate(ByteArrayInputStream(certFile.readBytes())) as X509Certificate
+                _keyPair = KeyPair(pub, priv)
+                _certificate = cert
+            } else {
+                val gen = KeyPairGenerator.getInstance("RSA")
+                gen.initialize(2048, SecureRandom())
+                val kp = gen.generateKeyPair()
+                val certDer = buildSelfSignedX509Der(kp)
+                val cf = CertificateFactory.getInstance("X.509")
+                val cert = cf.generateCertificate(ByteArrayInputStream(certDer)) as X509Certificate
+                privFile.writeBytes(kp.private.encoded)
+                pubFile.writeBytes(kp.public.encoded)
+                certFile.writeBytes(certDer)
+                _keyPair = kp
+                _certificate = cert
+            }
         }
     }
 
