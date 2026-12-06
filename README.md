@@ -25,6 +25,15 @@ Der verfügbare Funktionsumfang hängt von Android-Version, Hersteller, Freigabe
 - Android SDK 35 und JDK 17.
 - Android Studio oder Gradle Wrapper; optional ADB zur Installation.
 
+Unter Arch/CachyOS:
+
+```bash
+sudo pacman -S --needed jdk17-openjdk android-tools
+```
+
+`android-tools` liefert `adb`; das Android SDK kommt über Android Studio oder
+das AUR-Paket `android-sdk`.
+
 ## Bauen und installieren
 
 Unter Linux im Repository-Stammordner:
